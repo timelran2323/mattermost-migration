@@ -1,0 +1,13 @@
+
+.env
+*.sql
+*.dump
+*.log
+
+.mattermost_migration_completed
+
+artifacts/
+backup/
+
+.DS_Store
+Thumbs.db
