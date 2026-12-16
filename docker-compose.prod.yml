@@ -1,4 +1,4 @@
-
+﻿
 services:
   db-postgres:
     image: postgres:15-alpine
@@ -21,7 +21,7 @@ services:
       retries: 10
 
   mattermost:
-    image: mattermost/team-edition:12.0.1
+    image: mattermost/mattermost-team-edition:12.0.1
     container_name: mattermost
     restart: unless-stopped
     ports:
@@ -42,13 +42,15 @@ services:
 
 networks:
   mattermost_network:
+    external: true
     name: mattermost_network
-    driver: bridge
 
 volumes:
   mattermost_data:
+    external: true
     name: mattermost_data
   mattermost_logs:
+    external: true
     name: mattermost_logs
   postgres_data:
     name: postgres_data

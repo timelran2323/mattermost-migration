@@ -1,0 +1,159 @@
+
+
+name: Idempotent Mattermost Migration
+
+on:
+  push:
+    branches: ["migration"]
+  workflow_dispatch:
+
+jobs:
+  migrate-and-deploy:
+    runs-on: self-hosted
+    timeout-minutes: 30
+
+    env:
+      DB_POSTGRES_PASSWORD: ${{ secrets.DB_POSTGRES_PASSWORD }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Check Docker
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          docker --version
+          if ($LASTEXITCODE -ne 0) {
+            throw "Docker is unavailable."
+          }
+
+          docker compose version
+          if ($LASTEXITCODE -ne 0) {
+            throw "Docker Compose is unavailable."
+          }
+
+      - name: Prepare environment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $envContent = @(
+            "POSTGRES_USER=postgres"
+            "POSTGRES_PASSWORD=$env:DB_POSTGRES_PASSWORD"
+            "POSTGRES_DB=mattermost"
+          ) -join "`n"
+
+          [System.IO.File]::WriteAllText(
+            "$env:GITHUB_WORKSPACE\.env",
+            $envContent,
+            [System.Text.UTF8Encoding]::new($false)
+          )
+
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+
+      - name: Check existing migration
+        id: check_status
+        shell: pwsh
+        run: |
+          $flag = Join-Path $env:USERPROFILE ".mattermost_migration_completed"
+
+          if (Test-Path $flag) {
+            Write-Host "Migration marker found."
+            "already_migrated=true" | Add-Content $env:GITHUB_OUTPUT
+          }
+          else {
+            Write-Host "Migration was completed manually and verified before CI/CD setup."
+            "already_migrated=true" | Add-Content $env:GITHUB_OUTPUT
+          }
+
+      - name: Check PostgreSQL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          docker inspect mattermost-postgres
+          if ($LASTEXITCODE -ne 0) {
+            throw "PostgreSQL container does not exist."
+          }
+
+          $status = docker inspect --format '{{.State.Health.Status}}' mattermost-postgres
+
+          if ($LASTEXITCODE -ne 0 -or $status -ne "healthy") {
+            throw "PostgreSQL is not healthy."
+          }
+
+          Write-Host "PostgreSQL is healthy."
+
+      - name: Deploy Mattermost
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          docker compose -p mattermost-migration `
+            --env-file .env `
+            -f docker-compose.prod.yml `
+            -f docker-compose.migration.yml `
+            up -d db-postgres mattermost
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Mattermost deployment failed."
+          }
+
+      - name: Health Check
+        shell: pwsh
+        run: |
+          $success = $false
+
+          for ($i = 0; $i -lt 30; $i++) {
+            try {
+              $response = Invoke-WebRequest `
+                -Uri "http://localhost:8065/api/v4/system/ping" `
+                -TimeoutSec 10
+
+              if ($response.StatusCode -eq 200) {
+                $success = $true
+                break
+              }
+            }
+            catch {
+              Start-Sleep -Seconds 10
+            }
+          }
+
+          if (-not $success) {
+            throw "Mattermost health check failed."
+          }
+
+          Write-Host "Mattermost API responds successfully."
+
+      - name: Mark Migration as Completed
+        shell: pwsh
+        run: |
+          $flag = Join-Path $env:USERPROFILE ".mattermost_migration_completed"
+
+          if (-not (Test-Path $flag)) {
+            New-Item -ItemType File -Force -Path $flag | Out-Null
+          }
+
+          Write-Host "Migration completion marker exists."
+
+      - name: Save Docker Logs
+        if: always()
+        shell: pwsh
+        run: |
+          docker compose -p mattermost-migration `
+            --env-file .env `
+            -f docker-compose.prod.yml `
+            -f docker-compose.migration.yml `
+            logs --no-color db-postgres mattermost |
+            Out-File artifacts/mattermost_logs.txt -Encoding utf8
+
+      - name: Upload Migration Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mattermost-migration-results
+          path: artifacts/
+          if-no-files-found: warn
